@@ -37,6 +37,7 @@ import java.util.function.Function;
 final class NativeSymbolLookup {
     static final boolean VERBOSE = Boolean.getBoolean("jdk.gtk.verbose");
     private static final int RTLD_LAZY = 1;
+    private static final int RTLD_DEEPBIND = 8;
     // Why each library that could not be loaded failed, as the dynamic linker says; filled before the lookups below
     private static final Map<String, String> LOAD_ERRORS = new ConcurrentHashMap<>();
     static final SymbolLookup GTK = lookupFirstAvailable("libgtk-4.so.1", "libgtk-4.so");
@@ -80,6 +81,9 @@ final class NativeSymbolLookup {
     static SymbolLookup lookupFirstAvailable(String... libraryNames) {
         for (String libraryName : libraryNames) {
             try {
+                if (callsGtk(libraryName)) {
+                    openDeepBound(libraryName);
+                }
                 SymbolLookup lookup = SymbolLookup.libraryLookup(libraryName, Arena.global());
                 if (VERBOSE) {
                     System.err.println("[GTK4 FFI] Loaded library: " + libraryName);
@@ -95,6 +99,35 @@ final class NativeSymbolLookup {
                     + String.join(", ", libraryNames) + loadErrors(libraryNames));
         }
         return null;
+    }
+
+    /** GTK 4 and libadwaita, whose calls to gtk_* functions must reach GTK 4. */
+    private static boolean callsGtk(String libraryName) {
+        return libraryName.startsWith("libgtk-4.") || libraryName.startsWith("libadwaita-1.");
+    }
+
+    /**
+     * Opens the library with RTLD_DEEPBIND first, so that SymbolLookup.libraryLookup gets that copy. GTK 3 exports
+     * the same gtk_* names: once a library opened with RTLD_GLOBAL brings it in (e.g. OpenCV's highgui, through
+     * JNA), libadwaita's lazily bound calls would otherwise reach GTK 3. A failure is left to libraryLookup to report.
+     */
+    private static void openDeepBound(String libraryName) {
+        try (Arena arena = Arena.ofConfined()) {
+            // LINKER is not initialized yet: the libraries are looked up first
+            Linker linker = Linker.nativeLinker();
+            MethodHandle dlopen = linker.downcallHandle(linker.defaultLookup().find("dlopen").orElseThrow(),
+                    FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+            // left open: the glass uses the library until the process exits
+            MemorySegment handle = (MemorySegment) dlopen.invokeExact(arena.allocateFrom(libraryName),
+                    RTLD_LAZY | RTLD_DEEPBIND);
+            if (VERBOSE && handle.address() != 0) {
+                System.err.println("[GTK4 FFI] Opened with RTLD_DEEPBIND: " + libraryName);
+            }
+        } catch (Throwable t) {
+            if (VERBOSE) {
+                System.err.println("[GTK4 FFI] Could not open with RTLD_DEEPBIND: " + libraryName + " (" + t + ")");
+            }
+        }
     }
 
     /**
