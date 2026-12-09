@@ -86,6 +86,14 @@ public final class Gtk4Application extends Application {
     static final float UI_SCALE_OVERRIDE = PrismSettings.allowHiDPIScaling
             ? parseScale("glass.gtk.uiScale") : -1.0f;
 
+    /**
+     * The JavaFX pixels per GTK logical pixel: -Dglass.gtk.uiScale, which
+     * resizes the UI while Prism still renders at the physical resolution.
+     */
+    static float platformScale() {
+        return UI_SCALE_OVERRIDE > 0 ? UI_SCALE_OVERRIDE : 1.0f;
+    }
+
     private final Object queueLock = new Object();
     private final ArrayDeque<Runnable> runnableQueue = new ArrayDeque<>();
     private final ArrayDeque<NestedLoop> nestedLoops = new ArrayDeque<>();
@@ -547,9 +555,10 @@ public final class Gtk4Application extends Application {
 
     /**
      * The Glass screen of a monitor. GTK 4 coordinates are logical, so the
-     * platform scale is 1; the output scale makes Prism render at the
-     * physical resolution of the monitor. Wayland has no work area, so the
-     * visible bounds are the full bounds, except in a test session.
+     * platform scale is the UI scale (1 by default); the output scale adds the
+     * monitor's, so Prism renders at the physical resolution of the monitor.
+     * Wayland has no work area, so the visible bounds are the full bounds,
+     * except in a test session.
      */
     private static Screen toScreen(int index, GdkMonitor monitor) {
         GdkRectangle geometry = new GdkRectangle(0, 0, 0, 0);
@@ -558,10 +567,13 @@ public final class Gtk4Application extends Application {
         int y = geometry.y();
         int w = geometry.width();
         int h = geometry.height();
-        float scale = UI_SCALE_OVERRIDE > 0 ? UI_SCALE_OVERRIDE : (float) Math.max(1.0, monitor.getScale());
-        int dpiX = dpi(w * scale, monitor.getWidthMm());
-        int dpiY = dpi(h * scale, monitor.getHeightMm());
-        Gtk4Log.log(SCREEN, "screen[%d]: x=%d y=%d %dx%d scale=%.2f dpi=%dx%d", index, x, y, w, h, scale, dpiX, dpiY);
+        float monitorScale = (float) Math.max(1.0, monitor.getScale());
+        float platformScale = platformScale();
+        float scale = platformScale * monitorScale;
+        int dpiX = dpi(w * monitorScale, monitor.getWidthMm());
+        int dpiY = dpi(h * monitorScale, monitor.getHeightMm());
+        Gtk4Log.log(SCREEN, "screen[%d]: x=%d y=%d %dx%d platformScale=%.2f scale=%.2f dpi=%dx%d",
+                index, x, y, w, h, platformScale, scale, dpiX, dpiY);
         int[] visible = Gtk4TestSession.isEnabled() ? Gtk4TestSession.getWorkArea(x, y, w, h) : null;
         if (visible == null) {
             visible = new int[] {x, y, w, h};
@@ -571,7 +583,7 @@ public final class Gtk4Application extends Application {
                 x, y, w, h,
                 visible[0], visible[1], visible[2], visible[3],
                 dpiX, dpiY,
-                1.0f, 1.0f,
+                platformScale, platformScale,
                 scale, scale);
     }
 

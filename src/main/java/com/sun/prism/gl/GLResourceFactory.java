@@ -60,7 +60,9 @@ class GLResourceFactory extends BaseShaderFactory {
     GLResourceFactory(Screen screen, GLDevice device) {
         context = new GLContext(screen, this, device);
         context.initState();
-        maxTextureSize = context.getMaximumTextureSize();
+        // Clamped to prism.maxTextureSize, as the ES2 and D3D pipelines do: a system sized primitive
+        // mask (embedded mode) would otherwise be the device limit squared, more than the VRAM pool allows
+        maxTextureSize = Math.min(context.getMaximumTextureSize(), PrismSettings.maxTextureSize);
     }
 
     GLContext getContext() {

@@ -1,5 +1,6 @@
 plugins {
     id 'java'
+    id 'maven-publish'
 }
 
 def jfxSdk = file(findProperty('jfxSdk') ?: "${rootDir}/../jfx/build/sdk")
@@ -62,10 +63,46 @@ dependencies {
     fxgl "com.github.almasb:fxgl:${fxglVersion}"
 }
 
+// Published as a Maven artifact beside the org.openjfx jars. The plugin uses JavaFX internals, so its
+// version starts with the JavaFX version it is built against (-PjfxVersion), which an application must use
+def jfxVersion = findProperty('jfxVersion') ?: '27.0.1.1'
+def gitRevision = providers.exec { commandLine 'git', 'rev-parse', '--short', 'HEAD'; ignoreExitValue = true }
+        .standardOutput.asText.map { it.trim() ?: 'unknown' }.getOrElse('unknown')
+def gitDirty = providers.exec { commandLine 'git', 'status', '--porcelain', '--untracked-files=no'; ignoreExitValue = true }
+        .standardOutput.asText.map { !it.trim().isEmpty() }.getOrElse(false)
+group = findProperty('publishGroup') ?: 'io.bodd.thirdparty'
+version = findProperty('publishVersion') ?: "${jfxVersion}-${gitRevision}${gitDirty ? '-dirty' : ''}"
+
+publishing {
+    publications {
+        maven(MavenPublication) {
+            artifactId = 'jfx-wayland'
+            from components.java
+            pom {
+                name = 'jfx-wayland'
+                description = "GTK 4 Glass for Wayland and Vulkan/OpenGL Prism pipelines for JavaFX ${jfxVersion}".toString()
+                url = 'https://github.com/tsayao/jfx-wayland'
+                licenses {
+                    license {
+                        name = 'GNU General Public License, version 2, with the Classpath Exception'
+                        url = 'https://openjdk.org/legal/gplv2+ce.html'
+                    }
+                }
+            }
+        }
+    }
+}
+
 java {
+    withSourcesJar()
     toolchain {
         languageVersion = JavaLanguageVersion.of(25)
     }
+}
+
+// The main resources include the generated shaders, so the sources jar waits for them
+tasks.named('sourcesJar') {
+    dependsOn 'processResources'
 }
 
 tasks.withType(JavaCompile).configureEach {

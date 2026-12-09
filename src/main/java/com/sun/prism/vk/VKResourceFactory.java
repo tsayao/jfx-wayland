@@ -61,7 +61,9 @@ class VKResourceFactory extends BaseShaderFactory {
     VKResourceFactory(Screen screen, VKDevice device) {
         context = new VKContext(screen, this, device);
         context.initState();
-        maxTextureSize = context.getMaximumTextureSize();
+        // Clamped to prism.maxTextureSize, as the ES2 and D3D pipelines do: a system sized primitive
+        // mask (embedded mode) would otherwise be the device limit squared, more than the VRAM pool allows
+        maxTextureSize = Math.min(context.getMaximumTextureSize(), PrismSettings.maxTextureSize);
     }
 
     VKContext getContext() {

@@ -124,6 +124,8 @@ final class VKDevice {
     private long device;
     private long queue;
     private int queueFamily;
+    private static final int VENDOR_NVIDIA = 0x10DE;
+
     private final MemorySegment properties = VkPhysicalDeviceProperties.allocate(arena);
     private final MemorySegment memoryProperties = VkPhysicalDeviceMemoryProperties.allocate(arena);
     private String deviceName = "";
@@ -449,12 +451,29 @@ final class VKDevice {
                 enabled.add(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME);
                 foreignQueueSupported = true;
             }
-            if (available.contains(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME) && canExportSyncFiles()) {
+            if (useSyncFiles() && available.contains(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)
+                    && canExportSyncFiles()) {
                 enabled.add(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
                 syncFileSupported = true;
             }
         }
         return enabled;
+    }
+
+    /**
+     * Whether frames are handed over with a sync file, or finished first: by default only off NVIDIA, as
+     * its GL driver, which GTK may use, ignores the fences of a dma-buf and tears; -Dprism.vk.syncFile overrides.
+     */
+    private boolean useSyncFiles() {
+        String value = System.getProperty("prism.vk.syncFile");
+        if (value != null) {
+            return !"false".equals(value);
+        }
+        boolean nvidia = VkPhysicalDeviceProperties.vendorID(properties) == VENDOR_NVIDIA;
+        if (nvidia) {
+            log("NVIDIA device: frames are finished before they are handed over");
+        }
+        return !nvidia;
     }
 
     private boolean canExportSyncFiles() {
