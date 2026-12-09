@@ -30,10 +30,15 @@ import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
 final class NativeSymbolLookup {
     static final boolean VERBOSE = Boolean.getBoolean("jdk.gtk.verbose");
+    private static final int RTLD_LAZY = 1;
+    // Why each library that could not be loaded failed, as the dynamic linker says; filled before the lookups below
+    private static final Map<String, String> LOAD_ERRORS = new ConcurrentHashMap<>();
     static final SymbolLookup GTK = lookupFirstAvailable("libgtk-4.so.1", "libgtk-4.so");
     static final SymbolLookup GDK = lookupFirstAvailable("libgdk-4.so.1", "libgdk-4.so");
     static final SymbolLookup GLIB = lookupFirstAvailable("libglib-2.0.so.0", "libglib-2.0.so");
@@ -80,14 +85,56 @@ final class NativeSymbolLookup {
                     System.err.println("[GTK4 FFI] Loaded library: " + libraryName);
                 }
                 return lookup;
-            } catch (IllegalArgumentException | UnsatisfiedLinkError ignored) {
+            } catch (IllegalArgumentException | UnsatisfiedLinkError e) {
+                // The exception does not say why: ask the dynamic linker
+                LOAD_ERRORS.put(libraryName, dlopenError(libraryName));
             }
         }
         if (VERBOSE) {
             System.err.println("[GTK4 FFI] Warning: none of the library candidates could be loaded: "
-                    + String.join(", ", libraryNames));
+                    + String.join(", ", libraryNames) + loadErrors(libraryNames));
         }
         return null;
+    }
+
+    /**
+     * The message of dlerror() when the library is opened again, as
+     * SymbolLookup.libraryLookup drops it: for example a missing dependency or
+     * an undefined symbol of an older dependency found first in the library path.
+     */
+    private static String dlopenError(String libraryName) {
+        try (Arena arena = Arena.ofConfined()) {
+            // LINKER is not initialized yet: the libraries are looked up first
+            Linker linker = Linker.nativeLinker();
+            SymbolLookup libc = linker.defaultLookup();
+            MethodHandle dlopen = linker.downcallHandle(libc.find("dlopen").orElseThrow(),
+                    FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+            MethodHandle dlerror = linker.downcallHandle(libc.find("dlerror").orElseThrow(),
+                    FunctionDescriptor.of(ValueLayout.ADDRESS));
+            MethodHandle dlclose = linker.downcallHandle(libc.find("dlclose").orElseThrow(),
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+            MemorySegment handle = (MemorySegment) dlopen.invokeExact(arena.allocateFrom(libraryName), RTLD_LAZY);
+            if (handle.address() != 0) {
+                int ignored = (int) dlclose.invokeExact(handle);
+                return "it could not be opened, but loads when opened again";
+            }
+            MemorySegment message = (MemorySegment) dlerror.invokeExact();
+            return message.address() != 0 ? message.reinterpret(Long.MAX_VALUE).getString(0) : "unknown error";
+        } catch (Throwable t) {
+            return "the reason is unknown (" + t + ")";
+        }
+    }
+
+    /** Why the libraries could not be loaded, or an empty string when they could. */
+    private static String loadErrors(String... libraryNames) {
+        StringBuilder sb = new StringBuilder();
+        for (String libraryName : libraryNames) {
+            String error = LOAD_ERRORS.get(libraryName);
+            if (error != null) {
+                sb.append("\n  ").append(libraryName).append(": ").append(error);
+            }
+        }
+        return sb.toString();
     }
 
     static MethodHandle load(String name, FunctionDescriptor fd) {
@@ -96,7 +143,8 @@ final class NativeSymbolLookup {
 
     static MethodHandle load(String name, FunctionDescriptor fd, SymbolLookup lookup) {
         MemorySegment sym = lookup.find(name)
-                .orElseThrow(() -> new UnsatisfiedLinkError("Missing native symbol: " + name));
+                .orElseThrow(() -> new UnsatisfiedLinkError("Missing native symbol: " + name
+                        + (lookup == GTK_STACK ? stackLoadErrors() : "")));
         if (VERBOSE) {
             System.err.println("[GTK4 FFI] Resolved symbol: " + name);
         }
@@ -121,6 +169,16 @@ final class NativeSymbolLookup {
                     }
                     return null;
                 });
+    }
+
+    /**
+     * Why the libraries of the GTK stack could not be loaded. libgdk-4 is left
+     * out: GTK 4 has none, GDK is part of libgtk-4.
+     */
+    private static String stackLoadErrors() {
+        String errors = loadErrors("libgtk-4.so.1", "libglib-2.0.so.0", "libgio-2.0.so.0", "libgobject-2.0.so.0",
+                "libadwaita-1.so.0");
+        return errors.isEmpty() ? "" : "; libraries that could not be loaded:" + errors;
     }
 
     static Linker linker() {
