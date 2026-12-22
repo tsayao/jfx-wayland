@@ -862,11 +862,15 @@ public class Gtk4Window extends Window implements DmaBufPresenter {
         if (surface == null) {
             return;
         }
-        float scale = Gtk4Application.UI_SCALE_OVERRIDE > 0 ? Gtk4Application.UI_SCALE_OVERRIDE
-                : isPopup() && owner != null ? owner.getOutputScaleX() : (float) surface.getScale();
-        if (scale > 0 && (scale != getOutputScaleX() || scale != getOutputScaleY())) {
-            Gtk4Log.log(SIZING, "onScaleChanged: scale=%.2f", scale);
-            notifyScaleChanged(1.0f, 1.0f, scale, scale);
+        // The UI scale resizes the content; the surface scale keeps it at the physical resolution
+        float platformScale = Gtk4Application.platformScale();
+        float surfaceScale = isPopup() && owner != null
+                ? owner.getOutputScaleX() / owner.getPlatformScaleX() : (float) surface.getScale();
+        float scale = platformScale * surfaceScale;
+        if (scale > 0 && (platformScale != getPlatformScaleX() || platformScale != getPlatformScaleY()
+                || scale != getOutputScaleX() || scale != getOutputScaleY())) {
+            Gtk4Log.log(SIZING, "onScaleChanged: platformScale=%.2f scale=%.2f", platformScale, scale);
+            notifyScaleChanged(platformScale, platformScale, scale, scale);
         }
     }
 

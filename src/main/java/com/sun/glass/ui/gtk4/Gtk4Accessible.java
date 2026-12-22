@@ -1091,10 +1091,12 @@ final class Gtk4Accessible extends Accessible {
                 ox = origin[0];
                 oy = origin[1];
             }
-            putInt(x, (int) Math.round(b.getMinX() - ox));
-            putInt(y, (int) Math.round(b.getMinY() - oy));
-            putInt(w, (int) Math.ceil(b.getWidth()));
-            putInt(h, (int) Math.ceil(b.getHeight()));
+            // JavaFX pixels to GTK logical pixels
+            double scale = Gtk4Application.platformScale();
+            putInt(x, (int) Math.round((b.getMinX() - ox) * scale));
+            putInt(y, (int) Math.round((b.getMinY() - oy) * scale));
+            putInt(w, (int) Math.ceil(b.getWidth() * scale));
+            putInt(h, (int) Math.ceil(b.getHeight() * scale));
             return 1;
         } catch (Throwable t) {
             Gtk4Log.log(LOG, "getBounds: %s", t);
@@ -1251,10 +1253,12 @@ final class Gtk4Accessible extends Accessible {
                 maxY = Math.max(maxY, b.getMaxY());
             }
             MemorySegment out = rect.reinterpret(16);
-            out.set(F32, 0, (float) (minX - own.getMinX()));
-            out.set(F32, 4, (float) (minY - own.getMinY()));
-            out.set(F32, 8, (float) (maxX - minX));
-            out.set(F32, 12, (float) (maxY - minY));
+            // JavaFX pixels to GTK logical pixels
+            double scale = Gtk4Application.platformScale();
+            out.set(F32, 0, (float) ((minX - own.getMinX()) * scale));
+            out.set(F32, 4, (float) ((minY - own.getMinY()) * scale));
+            out.set(F32, 8, (float) ((maxX - minX) * scale));
+            out.set(F32, 12, (float) ((maxY - minY) * scale));
             return 1;
         } catch (Throwable t) {
             Gtk4Log.log(LOG, "textExtents: %s", t);
@@ -1454,9 +1458,18 @@ final class Gtk4Accessible extends Accessible {
             }
         }
 
+        // gtk_accessible_update_platform_state is GTK 4.18; older GTK has no symbol, so stop calling it
+        private volatile boolean platformStateSupported = true;
+
         void updatePlatformState(MemorySegment obj, int state) {
+            if (!platformStateSupported) {
+                return;
+            }
             try {
                 GtkAccessible.wrap(obj).updatePlatformState(state);
+            } catch (UnsatisfiedLinkError e) {
+                platformStateSupported = false;
+                Gtk4Log.log(LOG, "updatePlatformState is unavailable: %s", e);
             } catch (RuntimeException e) {
                 Gtk4Log.log(LOG, "updatePlatformState: %s", e);
             }
